@@ -4,9 +4,51 @@
 
 An unofficial performance-focused fork of [MDCompanion/md-companion](https://github.com/MDCompanion/md-companion), based on version 0.70 and tested on the Retroid Pocket Duo Lite running GammaOS Next. It retains the upstream dual-screen companion features, widescreen modes and game compatibility work.
 
-**Duo 0.5 Experimental** adds compiled WebAssembly raster and FM-audio kernels, optional SIMD/shared frame buffers, optimized tile and sprite rendering, cycle-preserving 68000 dispatch and partial GPU map updates. The experimental paths have independent fallback switches under Advanced.
+## What's improved in Duo 0.5 Experimental
 
-[Performance changes, testing, and build instructions](docs/DUO-LITE.md) · [Original project and releases](https://github.com/MDCompanion/md-companion) · [GPL-3.0 license](LICENSE)
+The goal is smoother 60 FPS gaming with both screens active on the lower-powered Retroid Pocket Duo Lite, without changing game timing or sacrificing the companion panels.
+
+| Area | Fork-specific improvement |
+| --- | --- |
+| Rendering | Faster whole-plane tile rendering, sprite clipping and software map composition. |
+| WebAssembly | Compiled raster, sprite scanline, collision and priority-composition kernels, with scalar/JavaScript fallbacks. |
+| SIMD and shared buffers | Optional vectorized pixel priority operations and direct shared video frame buffers, reducing copying. |
+| Audio | Compiled YM2612 FM operator mixing, designed to preserve integer audio output and chip state. |
+| CPU | Specialized common Motorola 68000 polling and branch operations plus a scheduler shortcut that preserves instruction timing and bus behavior; **not** a dynamic recompiler. |
+| GPU map rendering | Broader support for HUD layouts and incremental dirty-tile uploads; unsupported layouts still use software rendering. |
+| Dual-screen experience | The widescreen top view and interactive lower companion display are retained. |
+| Compatibility | Independent experimental switches under **Advanced** let users disable SIMD/shared frames, fast 68000 dispatch or extended GPU maps separately. |
+
+### Measured on Retroid Pocket Duo Lite (GammaOS Next)
+
+Short controlled action sequences at 4× zoom, compared against the already optimized Duo 0.4-equivalent baseline with the experimental switches disabled:
+
+| Game | Baseline frame work | Duo 0.5 frame work | Average FPS with experiments |
+| --- | ---: | ---: | ---: |
+| Sonic the Hedgehog 2 | 15.04–15.50 ms | 14.12–14.14 ms | ~59.9 |
+| Beyond Oasis | 12.89–13.08 ms | 12.20–12.23 ms | ~59.9 |
+
+Sonic 2's slowest sampled second improved from approximately **55.1–58.2 FPS to 59.1 FPS**. These measurements are from short repeatable sequences, not a guarantee of 60 FPS in every game or scene. Earlier optimizations also improved Aladdin in testing. GPU acceleration applies only to compatible map layouts; Sonic 2's tested scene did not use the extended GPU path.
+
+### Testing and limitations
+
+- Type checking, linting and formatting checks passed.
+- 304 machine/wideview tests passed (3 skipped); all 8 Android tests passed with the JDK configured.
+- Selected deterministic Aladdin, Sonic 2 and Beyond Oasis tests matched rendered pixels, audio and game state in development. The full suite still has three failures reproduced on unmodified upstream with the same local setup (two Sonic 2 ROM-dependent assertions and one first-start wording assertion); see the detailed notes below.
+- This is an experimental independent fork, not an official MD Companion or GammaOS release. Export your saves before migrating between package IDs or builds.
+
+### Build from source
+
+Use Node.js 24.24+, JDK 17+ and Android SDK platform 35. From the repository root:
+
+```sh
+npm ci
+npm run check
+npm test
+npm run android
+```
+
+The debug APK is written to `dist/MDCompanion-debug.apk`. [Detailed performance and build notes](docs/DUO-LITE.md) explain the WASM regeneration commands, profiling limitations and save migration. [Original project and releases](https://github.com/MDCompanion/md-companion) · [GPL-3.0 license](LICENSE) · [Third-party credits](docs/THIRD_PARTY.md).
 
 This repository is source-only; you must supply your own ROMs. It contains no game ROMs, device backups or signing keys. The original project and contributors retain credit. The following sections are the upstream README, retained for context.
 
