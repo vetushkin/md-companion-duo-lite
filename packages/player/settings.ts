@@ -32,6 +32,7 @@ export interface SettingsParts {
 }
 
 export function playerSettings({ game, place, query }: SettingsParts) {
+  const experimentalDefault = typeof navigator !== "undefined" && /Android/.test(navigator.userAgent) ? "on" : "off";
   const storageKey = (key: string) => (PER_GAME_SETTINGS.has(key) || key.startsWith("house.") ? (place.storagePrefix ?? "") + key : key);
   // A row of the page around the player may be kept under that page's own key (ExtraSetting.stored).
   // The companion's place on a page that docks its panels is kept per game and per shape of screen (PlayerPlace.layout).
@@ -125,6 +126,10 @@ export function playerSettings({ game, place, query }: SettingsParts) {
     log: oneOf(remembered("log"), values(OFF_ON), "off"),
     input: oneOf(remembered("input"), values(OFF_ON), "off"),
     fps: oneOf(remembered("fps"), values(OFF_ON), "off"),
+    compiledRaster: oneOf(remembered("compiledRaster"), values(OFF_ON), "on"),
+    expRaster: oneOf(remembered("expRaster"), values(OFF_ON), experimentalDefault),
+    expCpu: oneOf(remembered("expCpu"), values(OFF_ON), experimentalDefault),
+    expGpu: oneOf(remembered("expGpu"), values(OFF_ON), experimentalDefault),
     markbutton: oneOf(remembered("markbutton"), values(OFF_ON), "off"),
     // On by default: at a small zoom the software renderer would work out some two million pixels a frame.
     // Use software if WebGL2 is unavailable or its context is lost.

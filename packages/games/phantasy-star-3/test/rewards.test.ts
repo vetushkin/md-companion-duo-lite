@@ -92,8 +92,8 @@ test("people beyond the console's picture in the first town are drawn in the mar
     assert.ok(ra.left + ra.right > 0, `the town is shown wider at frame ${a.m.frame}`);
     assert.equal(ra.outWidth, rb.outWidth);
     const W = ra.outWidth;
-    const pa = new Uint32Array(ra.pixels.buffer, 0, W * ra.outHeight);
-    const pb = new Uint32Array(rb.pixels.buffer, 0, W * ra.outHeight);
+    const pa = new Uint32Array(ra.pixels.buffer, ra.pixels.byteOffset, W * ra.outHeight);
+    const pb = new Uint32Array(rb.pixels.buffer, rb.pixels.byteOffset, W * ra.outHeight);
     const n = a.rules.extraCount;
     const e = a.rules.extraEntry;
     let diff = 0;

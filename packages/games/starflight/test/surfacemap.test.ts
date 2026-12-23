@@ -127,7 +127,7 @@ test("the game's own Map, opened from the vehicle's list by buttons, shows the p
   // The picture in the game's colours now (the hour may have changed nothing; the key says so).
   const now = surfacePicture(c, rom!, m.ram)!;
   const rgba = renderArtMapRgba(now);
-  const frame = new Uint8Array(m.renderer!.pixels.buffer.slice(0));
+  const frame = new Uint8Array(m.renderer!.pixels.buffer, m.renderer!.pixels.byteOffset, m.renderer!.pixels.byteLength).slice();
   const W = m.renderer!.outWidth;
   assert.equal(W, SCREEN_WIDTH);
   // Where the frame sits in the picture: the offset that matches a sample of its pixels (the planet wraps).

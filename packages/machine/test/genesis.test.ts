@@ -518,7 +518,7 @@ test("the picture matches a BizHawk screenshot pixel for pixel", (t) => {
   const ref = decodePng(new Uint8Array(readFileSync(shot)));
   // The picture is as wide as the video mode: 256 or 320.
   assert.deepEqual([m.renderer!.outWidth, m.renderer!.outHeight], [ref.width, ref.height]);
-  const ours = new Uint8Array(m.renderer!.pixels.buffer);
+  const ours = new Uint8Array(m.renderer!.pixels.buffer, m.renderer!.pixels.byteOffset, m.renderer!.pixels.byteLength);
   let differing = 0;
   for (let i = 0; i < ref.width * ref.height; i++) {
     if (ours[i * 4] !== ref.rgba[i * 4] || ours[i * 4 + 1] !== ref.rgba[i * 4 + 1] || ours[i * 4 + 2] !== ref.rgba[i * 4 + 2]) differing++;

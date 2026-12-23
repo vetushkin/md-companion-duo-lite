@@ -59,7 +59,11 @@ for (const step of args) {
       encodePng({
         width: machine.renderer!.outWidth,
         height: machine.renderer!.outHeight,
-        rgba: new Uint8Array(machine.renderer!.pixels.buffer.slice(0)),
+        rgba: new Uint8Array(
+          machine.renderer!.pixels.buffer,
+          machine.renderer!.pixels.byteOffset,
+          machine.renderer!.pixels.byteLength,
+        ).slice(),
       }),
     );
   else if (word === "bench") {

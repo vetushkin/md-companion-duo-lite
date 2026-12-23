@@ -1,6 +1,18 @@
 <img align="right" width="96" height="96" alt="MD Companion" src="apps/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png">
 
-# MD Companion
+# MD Companion — Duo Lite performance fork
+
+An unofficial performance-focused fork of [MDCompanion/md-companion](https://github.com/MDCompanion/md-companion), based on version 0.70 and tested on the Retroid Pocket Duo Lite running GammaOS Next. It retains the upstream dual-screen companion features, widescreen modes and game compatibility work.
+
+**Duo 0.5 Experimental** adds compiled WebAssembly raster and FM-audio kernels, optional SIMD/shared frame buffers, optimized tile and sprite rendering, cycle-preserving 68000 dispatch and partial GPU map updates. The experimental paths have independent fallback switches under Advanced.
+
+[Performance changes, testing, and build instructions](docs/DUO-LITE.md) · [Original project and releases](https://github.com/MDCompanion/md-companion) · [GPL-3.0 license](LICENSE)
+
+This repository is source-only; you must supply your own ROMs. It contains no game ROMs, device backups or signing keys. The original project and contributors retain credit. The following sections are the upstream README, retained for context.
+
+---
+
+## MD Companion (upstream)
 
 **A free, open-source Mega Drive/Genesis emulator for Android and Windows, with enhancements or quality of life improvements for 62 games.**
 

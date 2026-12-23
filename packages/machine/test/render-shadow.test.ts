@@ -250,7 +250,10 @@ function varied(): Rig {
 
 function pictureHash(g: Rig): string {
   for (let y = 0; y < 224; y++) g.r.renderLine(y);
-  return createHash("sha256").update(new Uint8Array(g.r.pixels.buffer)).digest("hex").slice(0, 32);
+  return createHash("sha256")
+    .update(new Uint8Array(g.r.pixels.buffer, g.r.pixels.byteOffset, g.r.pixels.byteLength))
+    .digest("hex")
+    .slice(0, 32);
 }
 
 test("with register 12 bit 3 clear the picture is the one drawn before shadow/highlight", () => {

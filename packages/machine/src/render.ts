@@ -37,6 +37,8 @@
 
 import { ACTIVE_LINES } from "./vdp.ts";
 import type { Vdp } from "./vdp.ts";
+import { RASTER_WIDTH } from "./raster.ts";
+import type { Raster } from "./raster.ts";
 
 export const SCREEN_WIDTH = 320;
 export const SCREEN_HEIGHT = ACTIVE_LINES;
@@ -90,6 +92,7 @@ export class Renderer {
   spriteLimit = true;
 
   protected readonly vdp: Vdp;
+  protected readonly raster: Raster | null;
   // Per-line layers: bit 7 priority, bits 5-0 palette entry (0 in the low four bits = transparent).
   protected planeA = new Uint8Array(0);
   protected planeB = new Uint8Array(0);
@@ -97,7 +100,7 @@ export class Renderer {
   // Interlace mode 2: the first field's colours of the row being drawn.
   protected fieldRow = new Uint32Array(0);
   // The 64 colours at normal brightness, then shadowed (64-127), then highlighted (128-191).
-  protected readonly rgb = new Uint32Array(192);
+  protected readonly rgb: Uint32Array;
   // What `rgb` was built from: rebuilt only when the palette or the levels change.
   protected readonly cramSeen = new Uint16Array(64);
   protected readonly levelsSeen = new Int32Array(8).fill(-1);
@@ -106,8 +109,28 @@ export class Renderer {
 
   constructor(vdp: Vdp) {
     this.vdp = vdp;
+    this.raster = vdp.raster;
+    this.rgb = this.raster?.palette ?? new Uint32Array(192);
     this.black = this.littleEndian ? 0xff000000 : 0x000000ff;
     this.allocate();
+  }
+
+  /** Switch the experiment's backing at a frame boundary without losing the last picture. */
+  experimentalRaster(enabled: boolean): void {
+    const raster = this.raster;
+    if (!raster) return;
+    if (raster.sharedFrameEnabled !== enabled) {
+      raster.sharedFrameEnabled = enabled;
+      const previous = this.pixels;
+      if (enabled) {
+        const shared = raster.newFrame(previous.length, this);
+        if (shared) {
+          shared.set(previous);
+          this.pixels = shared;
+        }
+      } else if (raster.frameSlot(previous) >= 0) this.pixels = previous.slice();
+    }
+    raster.simdEnabled = enabled;
   }
 
   /** Makes `pixels` the size the margins and the picture's width ask for. Returns true when it was replaced. */
@@ -118,10 +141,19 @@ export class Renderer {
     this.outWidth = outWidth;
     this.outHeight = outHeight;
     if (resized) {
-      this.pixels = new Uint32Array(outWidth * outHeight).fill(this.black);
-      this.planeA = new Uint8Array(outWidth);
-      this.planeB = new Uint8Array(outWidth);
-      this.sprites = new Uint8Array(outWidth);
+      this.pixels = (this.raster?.newFrame(outWidth * outHeight, this) ?? new Uint32Array(outWidth * outHeight)).fill(this.black);
+      if (this.raster && outWidth <= RASTER_WIDTH) {
+        this.planeA = this.raster.layers[0].subarray(0, outWidth);
+        this.planeB = this.raster.layers[1].subarray(0, outWidth);
+        this.sprites = this.raster.layers[2].subarray(0, outWidth);
+        this.planeA.fill(0);
+        this.planeB.fill(0);
+        this.sprites.fill(0);
+      } else {
+        this.planeA = new Uint8Array(outWidth);
+        this.planeB = new Uint8Array(outWidth);
+        this.sprites = new Uint8Array(outWidth);
+      }
       this.fieldRow = new Uint32Array(outWidth);
     }
     return resized;
@@ -185,7 +217,9 @@ export class Renderer {
       const b = this.planeB;
       const s = this.sprites;
       const rgb = this.rgb;
-      if (reg[12] & 0x08) {
+      if (this.composeCompiled(base, from, to, reg[7] & 0x3f, !!(reg[12] & 0x08))) {
+        // compiled kernel writes the same row, including shadow/highlight
+      } else if (reg[12] & 0x08) {
         const back = reg[7] & 0x3f;
         for (let i = from; i < to; i++) out[base + i] = rgb[this.shIndex(s[i], a[i], b[i], back)];
       } else {
@@ -209,6 +243,25 @@ export class Renderer {
       const end = Math.min(to, this.left + 8);
       if (end > start) out.fill(backdrop, base + start, base + end);
     }
+  }
+
+  /** Compose only when these line buffers are backed by this VDP's fixed WASM memory. */
+  protected composeCompiled(base: number, from: number, to: number, back: number, sh: boolean, cover = false, ox = 0, first = 0): boolean {
+    const r = this.raster;
+    if (!r?.enabled || this.outWidth > RASTER_WIDTH || from >= to) return false;
+    if (
+      this.planeA.buffer !== r.layers[0].buffer ||
+      this.planeB.buffer !== r.layers[1].buffer ||
+      this.sprites.buffer !== r.layers[2].buffer
+    )
+      return false;
+    const slot = r.sharedFrameEnabled && base >= 0 && base + to <= this.pixels.length ? r.frameSlot(this.pixels) : -1;
+    const simd = r.simdEnabled && r.simdAvailable;
+    if (slot >= 0 || simd) {
+      r.wasm.compose_experimental(from, to, back, Number(sh), Number(cover), ox, first, slot, base, Number(simd));
+    } else r.wasm.compose(from, to, back, Number(sh), Number(cover), ox, first);
+    if (slot < 0) this.pixels.set(r.output.subarray(from, to), base + from);
+    return true;
   }
 
   protected loadPalette(): void {
@@ -305,6 +358,43 @@ export class Renderer {
     const hScroll = this.word(hTable + hRow * 4 + which * 2) & 0x3ff;
     const columnScroll = (reg[11] & 4) !== 0;
     const left = this.left;
+    const raster = this.raster;
+    if (raster?.enabled && this.outWidth <= RASTER_WIDTH && (dst === this.planeA || dst === this.planeB)) {
+      raster.wasm.draw_plane(
+        dst === this.planeA ? 0 : 1,
+        y,
+        nameTable,
+        which,
+        from,
+        to,
+        left,
+        planeW,
+        planeH,
+        hScroll,
+        Number(columnScroll),
+      );
+      return;
+    }
+    // Whole-plane vertical scroll is constant along a scanline. Decode one packed tile row
+    // per tile rather than doing the same VRAM addressing and flag work for every pixel.
+    // Keep the original pixel path for column scrolling (its Y may change within a tile).
+    if (!columnScroll) {
+      const py = (y + (vdp.vsram[which] & 0x3ff)) & maskY;
+      const rowBase = nameTable + (((py >> 3) * planeW) << 1);
+      const fineY = py & 7;
+      let i = from;
+      while (i < to) {
+        const px = (i - left - hScroll) & maskX;
+        const entry = this.word(rowBase + ((px >> 3) << 1));
+        const flags = ((entry >> 8) & 0x80) | ((entry >> 9) & 0x30);
+        const bits = this.tileRowBits(entry, fineY);
+        const flip = (entry & 0x0800) !== 0;
+        let fx = px & 7;
+        const end = Math.min(to, i + 8 - fx);
+        for (; i < end; i++, fx++) dst[i] = flags | ((bits >>> ((flip ? fx : 7 - fx) << 2)) & 15);
+      }
+      return;
+    }
     let lastCol = -1;
     let entry = 0;
     let lastRow = -1;
@@ -382,6 +472,26 @@ export class Renderer {
     let sawNonZeroX = false;
     const satMask = (vdp.reg[12] & 1) !== 0 ? 0x3ff : 0x1ff;
     const sat = vdp.sat;
+    if (this.raster?.enabled && this.raster.spritesEnabled && this.outWidth <= RASTER_WIDTH) {
+      this.raster.wasm.draw_sprites(
+        y,
+        width,
+        from,
+        to,
+        left,
+        table,
+        satMask,
+        Number(!this.spriteLimit),
+        0,
+        this.pictureHeight,
+        0,
+        -1,
+        -1,
+        0,
+        0,
+      );
+      return;
+    }
     for (let n = 0; n < maxSprites; n++) {
       const at = table + index * 8;
       const satAt = (index * 8) & satMask;

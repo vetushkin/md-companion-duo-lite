@@ -155,6 +155,10 @@ export function frameLoop(parts: LoopParts) {
       return;
     }
     const m = state.machine;
+    const experimentalRaster = settings.expRaster === "on";
+    if (m.vdp.raster && m.vdp.raster.sharedFrameEnabled !== experimentalRaster) m.renderer?.experimentalRaster(experimentalRaster);
+    m.cpu.fastDecode = settings.expCpu === "on";
+    chipMap.experimental = settings.expGpu === "on";
     const started = performance.now();
     let ran = 0;
     let plainFrame = false;
@@ -229,7 +233,7 @@ export function frameLoop(parts: LoopParts) {
       }
       if (plainFrame) {
         const r = m.renderer!;
-        const copy = new Uint8ClampedArray(r.pixels.buffer.slice(0));
+        const copy = new Uint8ClampedArray(r.pixels.buffer, r.pixels.byteOffset, r.pixels.byteLength).slice();
         const plain = r.outWidth === r.width && r.outHeight === r.pictureHeight && copy.length === r.outWidth * r.outHeight * 4;
         link.givePlain(() => (plain ? new ImageData(copy, r.outWidth, r.outHeight) : null));
       }

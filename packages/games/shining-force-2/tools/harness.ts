@@ -142,7 +142,11 @@ export class Session {
     const r = this.machine.renderer!;
     return writeOut(
       `local/shots/${name}.png`,
-      encodePng({ width: r.outWidth, height: r.outHeight, rgba: new Uint8Array(r.pixels.buffer.slice(0)) }),
+      encodePng({
+        width: r.outWidth,
+        height: r.outHeight,
+        rgba: new Uint8Array(r.pixels.buffer, r.pixels.byteOffset, r.pixels.byteLength).slice(),
+      }),
     );
   }
 }

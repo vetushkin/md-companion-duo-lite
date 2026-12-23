@@ -108,7 +108,7 @@ function ink(m: Genesis, r: WideRenderer, x: number, y: number, size: number, at
   const w = 8 * (1 + ((size >> 2) & 3)),
     height = 8 * (1 + (size & 3));
   const { vram, cram } = m.vdp;
-  const rgba = new Uint8Array(r.pixels.buffer);
+  const rgba = new Uint8Array(r.pixels.buffer, r.pixels.byteOffset, r.pixels.byteLength);
   for (let j = 0; j < height; j++)
     for (let i = 0; i < w; i++) {
       const screen = x + i + r.left;

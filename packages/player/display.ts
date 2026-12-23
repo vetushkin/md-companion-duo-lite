@@ -236,12 +236,17 @@ export function playerDisplay({
       state.image &&
       canvas.width === renderer.outWidth &&
       canvas.height === renderer.outHeight &&
-      state.image.data.buffer === renderer.pixels.buffer
+      state.image.data.buffer === renderer.pixels.buffer &&
+      state.image.data.byteOffset === renderer.pixels.byteOffset
     )
       return;
     canvas.width = renderer.outWidth;
     canvas.height = renderer.outHeight;
-    state.image = new ImageData(new Uint8ClampedArray(renderer.pixels.buffer), renderer.outWidth, renderer.outHeight);
+    state.image = new ImageData(
+      new Uint8ClampedArray(renderer.pixels.buffer, renderer.pixels.byteOffset, renderer.pixels.byteLength),
+      renderer.outWidth,
+      renderer.outHeight,
+    );
     wantView(); // the console's picture may have changed width, and the bigger picture is counted from it
     fit();
   }
@@ -305,7 +310,11 @@ export function playerDisplay({
     if (presentMode() === "gl") {
       const r = state.machine.renderer!;
       // the picture last shown: the renderer's own buffer, unless a hidden console-sized frame replaced it
-      if (state.image.data.buffer === r.pixels.buffer) {
+      if (
+        state.image.data.buffer === r.pixels.buffer &&
+        state.image.data.byteOffset === r.pixels.byteOffset &&
+        state.image.data.byteLength === r.pixels.byteLength
+      ) {
         if (chipFrame()) present!.uploadChip(r.pixels, r.outWidth, r.outHeight, chipMap, r.left, r.top, r.width, r.pictureHeight);
         else present!.upload(r.pixels, state.image.width, state.image.height);
       }

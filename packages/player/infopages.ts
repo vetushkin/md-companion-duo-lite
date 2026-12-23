@@ -38,8 +38,31 @@ export function infoPage(id: string, v: PageView): MenuPage {
       },
       choice("input", "Input display", OFF_ON, "Show the buttons the game receives, and the controller's name."),
       choice("fps", "Frame rate", OFF_ON, "Show FPS, frame time and image size."),
+      ...(v.state.machine?.vdp.raster
+        ? [
+            choice("compiledRaster", "Compiled renderer", OFF_ON, "Use compiled video and FM sound. Turn off to fall back to JavaScript."),
+            choice(
+              "expRaster",
+              "SIMD / shared frames",
+              OFF_ON,
+              "Experimental vector priority composition and direct frame output. Turn off to use the 0.4 raster path.",
+            ),
+          ]
+        : []),
+      choice(
+        "expCpu",
+        "Fast 68000 dispatch",
+        OFF_ON,
+        "Experimental cycle-preserving specialized instruction dispatch. Turn off for the familiar interpreter.",
+      ),
       ...(wideAvailable && present && present.gl2
         ? [
+            choice(
+              "expGpu",
+              "Extended GPU map",
+              OFF_ON,
+              "Experimental GPU support and smaller tile uploads. Turn off for original GPU map path.",
+            ),
             choice(
               "gpu",
               "Wide view on GPU",

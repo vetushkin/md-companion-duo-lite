@@ -26,6 +26,7 @@
 
 import { NO_PLACE, PanelHold, placeDx, placeDy, placeKey } from "../machine/src/panelhold.ts";
 import { hScrollRow, PLANE_CELLS, Renderer, SCREEN_HEIGHT, SCREEN_WIDTH } from "../machine/src/render.ts";
+import { RASTER_WIDTH } from "../machine/src/raster.ts";
 import type { Vdp } from "../machine/src/vdp.ts";
 import type { ChipMap } from "./chipmap.ts";
 
@@ -309,13 +310,13 @@ export class WideRenderer extends Renderer {
   private readonly mapY = new Int32Array(2);
   /** mapY for the right margin: differs only under column vertical scroll (the last column's height). */
   private readonly mapYRight = new Int32Array(2);
-  private mapRows = [new Int32Array(0), new Int32Array(0)];
+  private mapRows = this.raster?.rows ?? [new Int32Array(0), new Int32Array(0)];
   private readonly mapRowY = new Int32Array(2).fill(0x7fffffff);
   private readonly mapRowX = new Int32Array(2);
-  private coverRow = new Uint8Array(0);
+  private coverRow = this.raster?.cover ?? new Uint8Array(0);
   private coverRowY = 0x7fffffff;
   private coverRowX = 0;
-  private readonly coverColour = new Uint32Array(256);
+  private readonly coverColour = this.raster?.covers ?? new Uint32Array(256);
   /** Set while the sprites round a map are drawn: the source whose sprite entries and hiding rules apply. */
   private spriteMap: MapSource | null = null;
 
@@ -818,6 +819,11 @@ export class WideRenderer extends Renderer {
       // A window panel's line: kept to be put in the corners at the frame's end; the map where it was.
       if (this.panelHoldPixels.length < this.panelLines * width) this.panelHoldPixels = new Uint32Array(this.panelLines * width);
       this.panelHoldPixels.set(this.pixels.subarray(base + left, base + left + width), (y - this.panelStart) * width);
+      if (this.chipFrame) {
+        // Console pixels have just been drawn opaque, even when the previous row was clean.
+        this.pixels.fill(0, base + left, base + left + width);
+        this.chip!.changed[this.top + y] = 1;
+      }
       this.mapSpan(y, base, left, left + width, width);
     }
   }
@@ -835,6 +841,7 @@ export class WideRenderer extends Renderer {
           this.panelHoldPixels.subarray(y * width, (y + 1) * width),
           (this.cutY + y) * this.outWidth + this.left + this.panelShift,
         );
+      this.markChipPanelRows(this.cutY, this.cutY + this.panelLines);
       return;
     }
     const split = Math.min(Math.max(0, this.map!.topPanelSplit ?? 0), width);
@@ -870,6 +877,23 @@ export class WideRenderer extends Renderer {
       }
     }
     if (this.map!.topPanelCaps) this.placePanelCaps(width, split, lines, first, side);
+    this.markChipPanelRows(first, first + lines);
+    this.markChipPanelRows(this.cutY + this.panelLines - this.panelBelow, this.cutY + this.panelLines);
+  }
+
+  /** A placed HUD occupies opaque pixels in the shader overlay. Keep those rows dirty
+   * until the next frame clears their old contents, even if the HUD moves or vanishes. */
+  private markChipPanelRows(from: number, to: number): void {
+    if (!this.chipFrame) return;
+    const chip = this.chip!;
+    for (let y = Math.max(0, from); y < Math.min(this.outHeight, to); y++) {
+      chip.dirty[y] = chip.changed[y] = 1;
+      const ref = chip.reference;
+      if (ref) {
+        const base = y * this.outWidth;
+        for (let i = base; i < base + this.outWidth; i++) if (this.pixels[i] >>> 24 === 255) ref[i] = this.pixels[i];
+      }
+    }
   }
 
   /** `topPanelCaps`: the closing ends in the gap between the corner parts, when the gap has room for them and as much open picture again. */
@@ -943,7 +967,7 @@ export class WideRenderer extends Renderer {
     // Keep the result apart until both ends have moved in towards the middle.
     if (this.rightPanelPixels.length < shown * panel) this.rightPanelPixels = new Uint32Array(shown * panel);
     const held = this.rightPanelPixels;
-    const src = new Uint8Array(this.pixels.buffer);
+    const src = new Uint8Array(this.pixels.buffer, this.pixels.byteOffset, this.pixels.byteLength);
     const dst = new Uint8Array(held.buffer);
     let first = 0;
     for (let y = 0; y < shown; y++) {
@@ -1022,20 +1046,31 @@ export class WideRenderer extends Renderer {
     const rgb = this.rgb;
     const sh = (this.vdp.reg[12] & 0x08) !== 0;
     const back = this.vdp.reg[7] & 0x3f;
-    for (let i = from; i < to; i++) {
-      const hide = cover[((ox + i) >> 3) - first];
+    if (
+      this.raster &&
+      this.coverRow === this.raster.cover &&
+      this.coverColour === this.raster.covers &&
+      this.composeCompiled(base, from, to, back, sh, true, ox, first)
+    )
+      return;
+    // Coverage changes only at an eight-pixel world-cell boundary. Select the composition
+    // path once per span, preserving the shadow/highlight and moved-status priority rules.
+    let i = from;
+    while (i < to) {
+      const wx = ox + i;
+      const hide = cover[(wx >> 3) - first];
+      const end = Math.min(to, i + 8 - (wx & 7));
       if (hide !== 0) {
-        // A moved status display stays in front of the cover.
-        out[base + i] = s[i] & 0x40 && s[i] & 0x0f ? rgb[s[i] & 0x3f] : colour[hide];
-        continue;
+        const covered = colour[hide];
+        for (; i < end; i++) out[base + i] = s[i] & 0x40 && s[i] & 0x0f ? rgb[s[i] & 0x3f] : covered;
+      } else if (sh) {
+        for (; i < end; i++) out[base + i] = rgb[this.shIndex(s[i], a[i], b[i], back)];
+      } else {
+        for (; i < end; i++) {
+          const c = this.front(s[i], a[i], b[i]);
+          out[base + i] = c < 0 ? backdrop : rgb[c];
+        }
       }
-      if (sh) {
-        // The map source's entries carry the priority bits, so the same rule as the middle.
-        out[base + i] = rgb[this.shIndex(s[i], a[i], b[i], back)];
-        continue;
-      }
-      const c = this.front(s[i], a[i], b[i]);
-      out[base + i] = c < 0 ? backdrop : rgb[c];
     }
   }
 
@@ -1064,7 +1099,13 @@ export class WideRenderer extends Renderer {
     const reg = this.vdp.reg;
     // Drawn in software: scroll per line, shadow/highlight, a big-endian machine, a window panel
     // taken to the corners.
-    if (perLine || (reg[12] & 0x08) !== 0 || !this.littleEndian || this.panelLines > 0) {
+    if (
+      perLine ||
+      (chip.experimental && (reg[11] & 4) !== 0) || // shader cannot represent different right-margin vertical scroll
+      (reg[12] & 0x08) !== 0 ||
+      !this.littleEndian ||
+      (this.panelLines > 0 && (!chip.experimental || !!this.map!.rightPanel))
+    ) {
       chip.idle();
       return;
     }
@@ -1137,6 +1178,14 @@ export class WideRenderer extends Renderer {
       this.mapRowY[layer] = cellY;
       this.mapRowX[layer] = first;
     }
+    if (
+      this.raster?.enabled &&
+      this.outWidth <= RASTER_WIDTH &&
+      row === this.raster.rows[layer] &&
+      dst.buffer === this.raster.layers[layer].buffer &&
+      this.raster.wasm.draw_map(layer, from, to, ox, first, fineY)
+    )
+      return;
     let i = from;
     while (i < to) {
       const wx = ox + i;
@@ -1144,9 +1193,35 @@ export class WideRenderer extends Renderer {
       const flags = ((entry >> 8) & 0x80) | ((entry >> 9) & 0x30);
       const bits = entry > 0xffff ? bankRowBits(bank!, entry, fineY) : this.tileRowBits(entry, fineY);
       const flip = (entry & 0x0800) !== 0;
-      let fx = wx & 7;
+      const fx = wx & 7;
       const end = Math.min(to, i + 8 - fx);
-      for (; i < end; i++, fx++) dst[i] = flags | ((bits >>> ((flip ? fx : 7 - fx) << 2)) & 15);
+      if (fx === 0 && end - i === 8) {
+        // Most of a tile span is a full row; write its eight nibbles directly.
+        if (flip) {
+          dst[i] = flags | (bits & 15);
+          dst[i + 1] = flags | ((bits >>> 4) & 15);
+          dst[i + 2] = flags | ((bits >>> 8) & 15);
+          dst[i + 3] = flags | ((bits >>> 12) & 15);
+          dst[i + 4] = flags | ((bits >>> 16) & 15);
+          dst[i + 5] = flags | ((bits >>> 20) & 15);
+          dst[i + 6] = flags | ((bits >>> 24) & 15);
+          dst[i + 7] = flags | (bits >>> 28);
+        } else {
+          dst[i] = flags | (bits >>> 28);
+          dst[i + 1] = flags | ((bits >>> 24) & 15);
+          dst[i + 2] = flags | ((bits >>> 20) & 15);
+          dst[i + 3] = flags | ((bits >>> 16) & 15);
+          dst[i + 4] = flags | ((bits >>> 12) & 15);
+          dst[i + 5] = flags | ((bits >>> 8) & 15);
+          dst[i + 6] = flags | ((bits >>> 4) & 15);
+          dst[i + 7] = flags | (bits & 15);
+        }
+        i += 8;
+      } else {
+        let shift = (flip ? fx : 7 - fx) << 2;
+        const step = flip ? 4 : -4;
+        for (; i < end; i++, shift += step) dst[i] = flags | ((bits >>> shift) & 15);
+      }
     }
   }
 
@@ -1567,100 +1642,143 @@ export class WideRenderer extends Renderer {
     let sawNonZeroX = false;
     const satMask = (vdp.reg[12] & 1) !== 0 ? 0x3ff : 0x1ff;
     const sat = vdp.sat;
-    for (let n = 0; n < maxSprites; n++) {
-      const at = table + index * 8;
-      const satAt = (index * 8) & satMask;
-      // Nine bits of Y. Interlace mode 2 would keep ten, and that picture is not drawn.
-      let sy = (((sat[satAt] << 8) | sat[satAt + 1]) & 0x1ff) - 128;
-      if (trueY !== null && sy === this.parkedSpriteY - 128) {
-        if (trueY[index] === NO_TRUE_Y)
-          sy = 0x4000; // parked for a reason we do not know: stays hidden
-        else sy = trueY[index] - 128;
+    const r = this.raster;
+    const mover = sub ?? (movedOut !== null ? this.map : null);
+    const compiled =
+      r?.enabled &&
+      r.spritesEnabled &&
+      this.outWidth <= RASTER_WIDTH &&
+      !splitPanels &&
+      (!trueY || trueY.length === 80) &&
+      (!mover || (mover.spriteSet.length === 80 && mover.spriteEntry.length === 320));
+    if (compiled) {
+      if (trueY) r.trueY.set(trueY);
+      if (mover) {
+        r.spriteSet.set(mover.spriteSet);
+        r.spriteEntry.set(mover.spriteEntry);
+        if ((this.cutX | this.cutY) !== 0) {
+          r.shiftX.set(this.spriteInX);
+          r.shiftY.set(this.spriteInY);
+        }
       }
-      let own = -1; // where the module's own entry for this sprite is, if it gave one
-      let shiftX = 0; // a moved status display's step in, to stay inside what the screen shows
-      // In the middle, a sprite the module moved is drawn at its moved place, where that overlaps the middle.
-      const mover = sub ?? (movedOut !== null && movedOut[index] === 2 ? this.map : null);
-      if (mover !== null) {
-        if (mover.spriteSet[index] !== 0) {
-          own = index << 2;
-          sy = mover.spriteEntry[own + 1];
-          if (mover.spriteSet[index] === 2 && (this.cutX | this.cutY) !== 0) {
-            sy += this.spriteInY[index];
-            shiftX = this.spriteInX[index];
+      r.wasm.draw_sprites(
+        y,
+        width,
+        from,
+        to,
+        left,
+        table,
+        satMask,
+        Number(unlimited),
+        wide ? (sub ? 2 : movedOut ? 3 : 1) : 0,
+        this.pictureHeight,
+        Number(!!trueY),
+        this.parkedSpriteY,
+        mover?.parkedY ?? -1,
+        sub?.maskLeft ?? 0,
+        Number((this.cutX | this.cutY) !== 0),
+      );
+      this.spriteLo = Math.min(this.spriteLo, r.spriteBounds[0]);
+      this.spriteHi = Math.max(this.spriteHi, r.spriteBounds[1]);
+    } else
+      for (let n = 0; n < maxSprites; n++) {
+        const at = table + index * 8;
+        const satAt = (index * 8) & satMask;
+        // Nine bits of Y. Interlace mode 2 would keep ten, and that picture is not drawn.
+        let sy = (((sat[satAt] << 8) | sat[satAt + 1]) & 0x1ff) - 128;
+        if (trueY !== null && sy === this.parkedSpriteY - 128) {
+          if (trueY[index] === NO_TRUE_Y)
+            sy = 0x4000; // parked for a reason we do not know: stays hidden
+          else sy = trueY[index] - 128;
+        }
+        let own = -1; // where the module's own entry for this sprite is, if it gave one
+        let shiftX = 0; // a moved status display's step in, to stay inside what the screen shows
+        // In the middle, a sprite the module moved is drawn at its moved place, where that overlaps the middle.
+        const mover = sub ?? (movedOut !== null && movedOut[index] === 2 ? this.map : null);
+        if (mover !== null) {
+          if (mover.spriteSet[index] !== 0) {
+            own = index << 2;
+            sy = mover.spriteEntry[own + 1];
+            if (mover.spriteSet[index] === 2 && (this.cutX | this.cutY) !== 0) {
+              sy += this.spriteInY[index];
+              shiftX = this.spriteInX[index];
+            }
+          } else if (sy === mover.parkedY - 128) sy = 0x4000; // parked by the game: stays hidden
+        }
+        const size = own >= 0 ? mover!.spriteEntry[own + 2] : sat[satAt + 2];
+        const link = sat[satAt + 3] & 0x7f;
+        const cellsH = ((size >> 2) & 3) + 1;
+        const cellsV = (size & 3) + 1;
+        if (y >= sy && y < sy + cellsV * 8) {
+          const attr = own >= 0 ? mover!.spriteEntry[own + 3] & 0xffff : this.word(at + 4);
+          const wordX = own >= 0 ? (mover!.spriteEntry[own] + shiftX + 128) & 0xffff : this.word(at + 6);
+          const rawX = own >= 0 ? 1 : wordX & 0x1ff;
+          if (own < 0 && sub !== null && inPicture && sub.maskLeft > 0) {
+            // A sprite that lies wholly over the columns the game hides is the one hiding them.
+            const x0 = ((wordX << 16) >> 16) - 128;
+            if (x0 >= 0 && x0 + cellsH * 8 <= sub.maskLeft) {
+              if (link === 0 || link >= maxSprites) break;
+              index = link;
+              continue;
+            }
           }
-        } else if (sy === mover.parkedY - 128) sy = 0x4000; // parked by the game: stays hidden
-      }
-      const size = own >= 0 ? mover!.spriteEntry[own + 2] : sat[satAt + 2];
-      const link = sat[satAt + 3] & 0x7f;
-      const cellsH = ((size >> 2) & 3) + 1;
-      const cellsV = (size & 3) + 1;
-      if (y >= sy && y < sy + cellsV * 8) {
-        const attr = own >= 0 ? mover!.spriteEntry[own + 3] & 0xffff : this.word(at + 4);
-        const wordX = own >= 0 ? (mover!.spriteEntry[own] + shiftX + 128) & 0xffff : this.word(at + 6);
-        const rawX = own >= 0 ? 1 : wordX & 0x1ff;
-        if (own < 0 && sub !== null && inPicture && sub.maskLeft > 0) {
-          // A sprite that lies wholly over the columns the game hides is the one hiding them.
-          const x0 = ((wordX << 16) >> 16) - 128;
-          if (x0 >= 0 && x0 + cellsH * 8 <= sub.maskLeft) {
+          if (own < 0 && wide && wordX < PUT_AWAY_BELOW && sy + 128 < PUT_AWAY_BELOW) {
+            // Put away by the game; a bigger picture must not bring it back into view.
             if (link === 0 || link >= maxSprites) break;
             index = link;
             continue;
           }
-        }
-        if (own < 0 && wide && wordX < PUT_AWAY_BELOW && sy + 128 < PUT_AWAY_BELOW) {
-          // Put away by the game; a bigger picture must not bring it back into view.
-          if (link === 0 || link >= maxSprites) break;
-          index = link;
-          continue;
-        }
-        // A sprite at horizontal position 0 hides the rest of the list on this line.
-        if (rawX === 0 && sawNonZeroX && (!wide || inPicture)) break;
-        if (rawX !== 0 && (own < 0 || sub !== null)) sawNonZeroX = true; // a moved sprite is not in the middle's own list
-        if (++onLine > maxPerLine) break;
-        // The console keeps 9 bits of the position, so a sprite far to the right wraps round.
-        // In a bigger picture we use the whole signed word the game wrote, and it stays where it is.
-        const sx = (wide ? (wordX << 16) >> 16 : rawX) - 128;
-        let row = y - sy;
-        if (attr & 0x1000) row = cellsV * 8 - 1 - row;
-        // Bit 6, unused by the chip's own order: a pixel of a status display the module moved (MapSource.spriteSet 2).
-        const flags = ((attr >> 8) & 0x80) | ((attr >> 9) & 0x30) | (own >= 0 && mover!.spriteSet[index] === 2 ? 0x40 : 0);
-        const tile = attr & 0x7ff;
-        const spriteWidth = cellsH * 8;
-        if (sx + left < this.spriteLo) this.spriteLo = sx + left;
-        if (sx + left + spriteWidth > this.spriteHi) this.spriteHi = sx + left + spriteWidth;
-        // Does it sit on a panel? Then it is part of the panel.
-        let dst = world;
-        let offset = left;
-        let limitFrom = from;
-        let limitTo = to;
-        if (splitPanels && attr & 0x8000) {
-          const midX = (sx + (spriteWidth >> 1)) >> 3;
-          const midY = (sy + cellsV * 4) >> 3;
-          if (midX >= 0 && midX < CELLS_X && midY >= 0 && midY < CELLS_Y && this.cellGroup[midY * CELLS_X + midX] !== 0) {
-            dst = panelLine;
-            offset = 0;
-            limitFrom = 0;
-            limitTo = SCREEN_WIDTH;
+          // A sprite at horizontal position 0 hides the rest of the list on this line.
+          if (rawX === 0 && sawNonZeroX && (!wide || inPicture)) break;
+          if (rawX !== 0 && (own < 0 || sub !== null)) sawNonZeroX = true; // a moved sprite is not in the middle's own list
+          if (++onLine > maxPerLine) break;
+          // The console keeps 9 bits of the position, so a sprite far to the right wraps round.
+          // In a bigger picture we use the whole signed word the game wrote, and it stays where it is.
+          const sx = (wide ? (wordX << 16) >> 16 : rawX) - 128;
+          let row = y - sy;
+          if (attr & 0x1000) row = cellsV * 8 - 1 - row;
+          // Bit 6, unused by the chip's own order: a pixel of a status display the module moved (MapSource.spriteSet 2).
+          const flags = ((attr >> 8) & 0x80) | ((attr >> 9) & 0x30) | (own >= 0 && mover!.spriteSet[index] === 2 ? 0x40 : 0);
+          const tile = attr & 0x7ff;
+          const spriteWidth = cellsH * 8;
+          if (sx + left < this.spriteLo) this.spriteLo = sx + left;
+          if (sx + left + spriteWidth > this.spriteHi) this.spriteHi = sx + left + spriteWidth;
+          // Does it sit on a panel? Then it is part of the panel.
+          let dst = world;
+          let offset = left;
+          let limitFrom = from;
+          let limitTo = to;
+          if (splitPanels && attr & 0x8000) {
+            const midX = (sx + (spriteWidth >> 1)) >> 3;
+            const midY = (sy + cellsV * 4) >> 3;
+            if (midX >= 0 && midX < CELLS_X && midY >= 0 && midY < CELLS_Y && this.cellGroup[midY * CELLS_X + midX] !== 0) {
+              dst = panelLine;
+              offset = 0;
+              limitFrom = 0;
+              limitTo = SCREEN_WIDTH;
+            }
           }
+          // Off-span pixels still consume the console's sprite budget. Skip reading them,
+          // but charge the entire drawable width exactly as the pixel loop did.
+          const budget = Math.min(spriteWidth, Math.max(0, pixelsLeft));
+          pixelsLeft -= budget;
+          const start = Math.max(0, limitFrom - sx - offset);
+          const stop = Math.min(budget, limitTo - sx - offset);
+          for (let k = start; k < stop; k++) {
+            const i = sx + k + offset;
+            if (dst[i] & 0x0f) continue; // an earlier sprite in the list is in front
+            const col = attr & 0x0800 ? spriteWidth - 1 - k : k;
+            // Sprite tiles run down each column, then across.
+            const t = (tile + (col >> 3) * cellsV + (row >> 3)) & 0x7ff;
+            const byte = vdp.vram[((t << 5) + ((row & 7) << 2) + ((col & 7) >> 1)) & 0xffff];
+            const c = col & 1 ? byte & 0x0f : byte >> 4;
+            if (c) dst[i] = flags | c;
+          }
+          if (pixelsLeft <= 0) break;
         }
-        for (let k = 0; k < spriteWidth; k++) {
-          if (pixelsLeft-- <= 0) break;
-          const i = sx + k + offset;
-          if (i < limitFrom || i >= limitTo) continue;
-          if (dst[i] & 0x0f) continue; // an earlier sprite in the list is in front
-          const col = attr & 0x0800 ? spriteWidth - 1 - k : k;
-          // Sprite tiles run down each column, then across.
-          const t = (tile + (col >> 3) * cellsV + (row >> 3)) & 0x7ff;
-          const byte = vdp.vram[((t << 5) + ((row & 7) << 2) + ((col & 7) >> 1)) & 0xffff];
-          const c = col & 1 ? byte & 0x0f : byte >> 4;
-          if (c) dst[i] = flags | c;
-        }
-        if (pixelsLeft <= 0) break;
+        if (link === 0 || link >= maxSprites) break;
+        index = link;
       }
-      if (link === 0 || link >= maxSprites) break;
-      index = link;
-    }
     // Round a map: the sprites the module supplies beyond the game's own list.
     // Round a playfield: the same, from the renderer's own list (`fieldExtraEntry`).
     const field = sub === null && wide && this.around === "playfield" && this.fieldExtraCount > 0 && this.fieldExtraEntry !== null;
@@ -1684,9 +1802,10 @@ export class WideRenderer extends Renderer {
         const flags = ((attr >> 8) & 0x80) | ((attr >> 9) & 0x30);
         const tile = attr & 0x7ff;
         const tiles = size & 0x100 && sub?.mapTiles ? sub.mapTiles : bank;
-        for (let k = 0; k < spriteWidth; k++) {
+        const start = Math.max(0, from - sx - left);
+        const stop = Math.min(spriteWidth, to - sx - left);
+        for (let k = start; k < stop; k++) {
           const i = sx + k + left;
-          if (i < from || i >= to) continue;
           if (world[i] & 0x0f) continue;
           const col = attr & 0x0800 ? spriteWidth - 1 - k : k;
           const t = (tile + (col >> 3) * cellsV + (row >> 3)) & 0x7ff;

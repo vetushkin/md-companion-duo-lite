@@ -25,6 +25,10 @@
 //   also the resolution of the real timers; the busy flag lasts a fixed 32 internal cycles.
 // - The status is read from port 0 only; the other three ports read 0 (the console's separate chip).
 
+import { newFmMixer } from "./fm.ts";
+import type { FmMixer } from "./fm.ts";
+import type { Raster } from "./raster.ts";
+
 /** Master clocks per chip input clock (the 68000's clock), and input clocks per sample. */
 export const YM_MCLK_PER_SAMPLE = 7 * 144;
 /** The busy flag stays up for 32 of the chip's internal cycles (6 input clocks each). */
@@ -240,7 +244,15 @@ export class Ym2612 {
   private status = 0;
   private busyUntil = 0;
 
-  constructor() {
+  readonly fm: FmMixer | null;
+  private readonly raster: Raster | null;
+  constructor(raster: Raster | null = null) {
+    this.raster = raster;
+    this.fm = raster ? newFmMixer(SIN_ATT, POW) : null;
+    if (this.fm) {
+      [this.tl, this.am, this.phase, this.inc, this.env, this.ssgInv] = this.fm.ops;
+      [this.alg, this.fb, this.panL, this.panR, this.ams, this.fb0, this.fb1] = this.fm.channels;
+    }
     this.reset();
   }
 
@@ -712,21 +724,27 @@ export class Ym2612 {
       this.envelopeClock();
     }
 
-    let left = 0;
-    let right = 0;
-    for (let ch = 0; ch < 6; ch++) {
-      let out: number;
-      const dac = ch === 5 && this.dacEnable !== 0;
-      if (dac) out = (this.dac - 0x80) << 6;
-      else out = this.channel(ch);
-      if (!(this.outputMask & (1 << (dac ? 6 : ch)))) continue;
-      // The chip's converter takes 9 bits per channel.
-      out &= ~31;
-      if (this.panL[ch] !== 0) left += out;
-      if (this.panR[ch] !== 0) right += out;
+    if (this.raster?.enabled && this.fm?.enabled) {
+      this.fm.wasm.mix(this.lfoAm, this.dacEnable, this.dac, this.outputMask);
+      this.outL = this.fm.output[0];
+      this.outR = this.fm.output[1];
+    } else {
+      let left = 0;
+      let right = 0;
+      for (let ch = 0; ch < 6; ch++) {
+        let out: number;
+        const dac = ch === 5 && this.dacEnable !== 0;
+        if (dac) out = (this.dac - 0x80) << 6;
+        else out = this.channel(ch);
+        if (!(this.outputMask & (1 << (dac ? 6 : ch)))) continue;
+        // The chip's converter takes 9 bits per channel.
+        out &= ~31;
+        if (this.panL[ch] !== 0) left += out;
+        if (this.panR[ch] !== 0) right += out;
+      }
+      this.outL = left;
+      this.outR = right;
     }
-    this.outL = left;
-    this.outR = right;
 
     const ctl = this.timerCtl;
     if ((ctl & 1) !== 0 && ++this.timerACount >= 1024) {

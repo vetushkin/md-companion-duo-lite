@@ -151,7 +151,14 @@ function shot(machine: Genesis, name: string): void {
   const r = wideRenderer(machine)!;
   const file = resolve(ROOT, `local/shots/wide_${name}.png`);
   mkdirSync(resolve(ROOT, "local/shots"), { recursive: true });
-  writeFileSync(file, encodePng({ width: r.outWidth, height: r.outHeight, rgba: new Uint8Array(r.pixels.buffer.slice(0)) }));
+  writeFileSync(
+    file,
+    encodePng({
+      width: r.outWidth,
+      height: r.outHeight,
+      rgba: new Uint8Array(r.pixels.buffer, r.pixels.byteOffset, r.pixels.byteLength).slice(),
+    }),
+  );
 }
 
 class Pair {

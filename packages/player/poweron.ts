@@ -88,6 +88,9 @@ export function powerControl(parts: PowerParts) {
       sixButton: game.sixButton,
       version: versionRegister(region),
     });
+    if (state.machine.vdp.raster) state.machine.vdp.raster.enabled = settings.compiledRaster === "on";
+    state.machine.renderer?.experimentalRaster(settings.expRaster === "on");
+    state.machine.cpu.fastDecode = settings.expCpu === "on";
     if (saved) state.machine.restore(saved.machine);
     state.menuSession = game.menuInput ? game.menuInput.open(state.machine.rom) : null;
     loop.slowWatch = game.slowDown ? game.slowDown.open(state.machine.rom) : null;

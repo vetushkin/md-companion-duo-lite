@@ -209,7 +209,11 @@ for (const [label, patches] of [
       const r = m.renderer!;
       writeFileSync(
         resolve(shots, `battle-end-${label}.png`),
-        encodePng({ width: r.outWidth, height: r.outHeight, rgba: new Uint8Array(r.pixels.buffer.slice(0)) }),
+        encodePng({
+          width: r.outWidth,
+          height: r.outHeight,
+          rgba: new Uint8Array(r.pixels.buffer, r.pixels.byteOffset, r.pixels.byteLength).slice(),
+        }),
       );
     }
   }

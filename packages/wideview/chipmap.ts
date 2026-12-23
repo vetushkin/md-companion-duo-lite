@@ -26,6 +26,10 @@ export const COLOURS = 64 + 256;
 export class ChipMap {
   /** True when the frame last drawn left its map pixels to the GPU. */
   active = false;
+  /** Opt-in experiment: moved HUD coverage and partial tile transfers. */
+  experimental = false;
+  /** Last capture version for each texture row, including captures not presented. */
+  readonly tileRows = new Uint32Array(512);
   /** Video memory as it stood when the frame's surroundings were drawn; `tilesVersion` goes up when it differs from the last frame's. Then 64 KB more: the map source's own bank (MapSource.mapTiles), `bankVersion` going up when it changes. */
   readonly tiles = new Uint8Array(0x20000);
   tilesVersion = 0;
@@ -114,6 +118,40 @@ export class ChipMap {
     this.all = false;
   }
 
+  /** Compare the same words as before, and version only the changed bounding row range.
+   * Using the bounding range keeps driver calls to one per bank while preserving skipped-frame writes. */
+  private captureTiles(now: Uint32Array, bank: number): void {
+    const kept = this.tiles32;
+    const bankOffset = bank * 0x4000;
+    let first = 0;
+    while (first < 0x4000 && now[first] === kept[bankOffset + first]) first++;
+    if (first === 0x4000) return;
+    const version = bank ? ++this.bankVersion : ++this.tilesVersion;
+    if (!this.experimental) {
+      kept.set(now, bankOffset);
+      this.tileRows.fill(version, bank * 256, (bank + 1) * 256);
+      return;
+    }
+    let last = 0x3fff;
+    while (last > first && now[last] === kept[bankOffset + last]) last--;
+    const lo = first >> 6;
+    const hi = (last >> 6) + 1;
+    kept.set(now.subarray(lo * 64, hi * 64), bankOffset + lo * 64);
+    this.tileRows.fill(version, bank * 256 + lo, bank * 256 + hi);
+  }
+
+  /** Texture row range needed by a presenter with the given previously uploaded version.
+   * Negative versions include all rows, even those which were zero from the first capture. */
+  tileUploadRows(bank: number, version: number): [number, number] {
+    if (!this.experimental || version < 0) return [0, 256];
+    const start = bank * 256;
+    let lo = 0;
+    let hi = 256;
+    while (lo < hi && this.tileRows[start + lo] <= version) lo++;
+    while (hi > lo && this.tileRows[start + hi - 1] <= version) hi--;
+    return [lo, hi];
+  }
+
   /**
    * Takes what the shader needs, as the renderer has it when it draws the rows above and below
    * the console's picture: video memory, the colours, and the map source's cells for the whole
@@ -135,29 +173,9 @@ export class ChipMap {
   ): void {
     // Video memory: sent again only when it changed.
     const now = new Uint32Array(vram.buffer, vram.byteOffset, 0x4000);
-    const kept = this.tiles32;
-    let same = true;
-    for (let i = 0; i < 0x4000; i++) {
-      if (now[i] !== kept[i]) {
-        same = false;
-        break;
-      }
-    }
-    if (!same) {
-      this.tiles.set(vram);
-      this.tilesVersion++;
-    }
+    this.captureTiles(now, 0);
     const bank = map.mapTiles;
-    if (bank) {
-      const want = new Uint32Array(bank.buffer, bank.byteOffset, 0x4000);
-      for (let i = 0; i < 0x4000; i++) {
-        if (want[i] !== kept[0x4000 + i]) {
-          this.tiles.set(bank, 0x10000);
-          this.bankVersion++;
-          break;
-        }
-      }
-    }
+    if (bank) this.captureTiles(new Uint32Array(bank.buffer, bank.byteOffset, 0x4000), 1);
     const colours = this.colours;
     let changed = false;
     for (let i = 0; i < 64; i++) {

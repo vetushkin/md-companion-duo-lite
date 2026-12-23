@@ -87,6 +87,7 @@ export interface ChipSent {
   tiles: boolean;
   cells: boolean;
   colours: boolean;
+  tileBytes: number;
 }
 
 export class ChipComposer {
@@ -96,7 +97,7 @@ export class ChipComposer {
   height = 0;
   /** False when the shader could not be made here: the page must not ask the renderer for frames drawn that way. */
   ok = false;
-  readonly sent: ChipSent = { overPixels: 0, tiles: false, cells: false, colours: false };
+  readonly sent: ChipSent = { overPixels: 0, tiles: false, cells: false, colours: false, tileBytes: 0 };
   /** Totals since the page started, for the test report. */
   frames = 0;
   uploads = { tiles: 0, cells: 0, colours: 0, overPixels: 0 };
@@ -173,6 +174,7 @@ export class ChipComposer {
     const gl = this.gl;
     const sent = this.sent;
     sent.tiles = sent.cells = sent.colours = false;
+    sent.tileBytes = 0;
     if (this.from !== chip) {
       this.from = chip;
       this.tilesVersion = this.bankVersion = this.cellsVersion = this.coloursVersion = -1;
@@ -188,13 +190,13 @@ export class ChipComposer {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.tiles);
     if (chip.tilesVersion !== this.tilesVersion) {
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 256, gl.RED_INTEGER, gl.UNSIGNED_BYTE, chip.tiles);
+      this.uploadTileRows(chip, 0, this.tilesVersion);
       this.tilesVersion = chip.tilesVersion;
       sent.tiles = true;
       this.uploads.tiles++;
     }
     if (chip.bankVersion !== this.bankVersion) {
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 256, 256, 256, gl.RED_INTEGER, gl.UNSIGNED_BYTE, chip.tiles.subarray(0x10000));
+      this.uploadTileRows(chip, 1, this.bankVersion);
       this.bankVersion = chip.bankVersion;
     }
     gl.activeTexture(gl.TEXTURE2);
@@ -238,6 +240,16 @@ export class ChipComposer {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this.frames++;
+  }
+
+  private uploadTileRows(chip: ChipMap, bank: number, version: number): void {
+    const [lo, hi] = chip.tileUploadRows(bank, version);
+    if (hi <= lo) return;
+    const start = bank * 256 + lo;
+    const rows = hi - lo;
+    const bytes = chip.tiles.subarray(start * 256, (start + rows) * 256);
+    this.gl.texSubImage2D(this.gl.TEXTURE_2D, 0, 0, start, 256, rows, this.gl.RED_INTEGER, this.gl.UNSIGNED_BYTE, bytes);
+    this.sent.tileBytes += bytes.byteLength;
   }
 
   /** For checks: the composed picture's pixels, top row first (R, G, B, A). */

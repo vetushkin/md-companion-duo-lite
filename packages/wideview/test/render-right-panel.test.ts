@@ -270,3 +270,113 @@ test("a map's own tile bank: entries above $FFFF read their tile there, on both 
   assert.equal(chip.active, true);
   assert.deepEqual(composeChip(r, chip), soft.pixels);
 });
+
+test("experimental chip path handles changing top/bottom panel layout and skipped presentations", () => {
+  const vdp = makeChip();
+  // Give the window a non-uniform pattern so moved HUD pixels are identifiable.
+  vdp.vram[NAME_A + 20] = SOLID_12 >> 8;
+  vdp.vram[NAME_A + 21] = SOLID_12 & 0xff;
+  vdp.vram[NAME_A + 32 * 2 + 20] = SOLID_12 >> 8;
+  vdp.vram[NAME_A + 32 * 2 + 21] = SOLID_12 & 0xff;
+  const map = source();
+  const r = new WideRenderer(vdp),
+    soft = new WideRenderer(vdp);
+  const chip = new ChipMap();
+  chip.experimental = chip.keepReference = true;
+  r.chip = chip;
+  for (const renderer of [r, soft]) {
+    renderer.setView(160, 160, 16, 16);
+    renderer.around = "map";
+    renderer.map = map;
+  }
+  // Also reconstruct what the presenter's dirty-row updates would upload. A skipped
+  // presentation cannot discard old dirty rows while the panel is changing shape.
+  const texture = new Uint32Array(640 * 256);
+  const frames: { panel: Partial<MapSource>; seenW?: number; seenH?: number; skip?: boolean }[] = [
+    { panel: { topPanel: 16, topPanelSplit: 144 } },
+    { panel: { topPanel: 16, topPanelSplit: 144 } },
+    { panel: { topPanel: 16, topPanelSplit: 144, topPanelFloat: true }, seenW: 500, seenH: 210, skip: true },
+    { panel: { topPanel: 32, topPanelSplit: 144, topPanelBelow: 8 }, seenW: 500, seenH: 210 },
+    { panel: { topPanel: 32, topPanelSplit: 144, topPanelInMiddle: true }, seenW: 500, seenH: 210 },
+    { panel: { bottomPanel: 32, topPanelSplit: 144, topPanelCaps: { left: [0, 1], right: [318, 319] } } },
+    { panel: { topPanel: 0, topPanelSplit: 144 } },
+  ];
+  for (let frame = 0; frame < frames.length; frame++) {
+    const { panel, seenW, seenH, skip } = frames[frame];
+    Object.assign(
+      map,
+      {
+        topPanel: undefined,
+        bottomPanel: undefined,
+        topPanelSplit: undefined,
+        topPanelFloat: undefined,
+        topPanelInMiddle: undefined,
+        topPanelCaps: undefined,
+        topPanelBelow: undefined,
+      },
+      panel,
+    );
+    for (const renderer of [r, soft]) {
+      renderer.seenWidth = seenW ?? Infinity;
+      renderer.seenHeight = seenH ?? Infinity;
+      for (let y = 0; y < LINES; y++) renderer.renderLine(y);
+    }
+    assert.equal(chip.active, true);
+    assert.deepEqual(composeChip(r, chip), soft.pixels, `frame ${frame}`);
+    if (skip) continue;
+    for (let y = 0; y < r.outHeight; y++) {
+      const full =
+        chip.all || chip.changed[y] || (y >= r.top && y < r.top + LINES && chip.changed.subarray(r.top, r.top + LINES).some(Boolean));
+      if (full) texture.set(r.pixels.subarray(y * r.outWidth, (y + 1) * r.outWidth), y * r.outWidth);
+      else if (y >= r.top && y < r.top + LINES)
+        texture.set(r.pixels.subarray(y * r.outWidth + r.left, y * r.outWidth + r.left + 320), y * r.outWidth + r.left);
+    }
+    assert.deepEqual(texture, r.pixels, `texture frame ${frame}`);
+    chip.sent();
+  }
+});
+
+test("experimental tile uploads repair every changed row, across skipped frames and toggles", () => {
+  const vdp = makeChip(),
+    map = source(),
+    chip = new ChipMap();
+  map.mapTiles = new Uint8Array(0x10000);
+  const rgb = new Uint32Array(64),
+    covers = new Uint32Array(256);
+  const capture = () => chip.capture(vdp.vram, rgb, covers, 0, map, map.originX, map.originY, 80, 16, 480, 256);
+  const texture = new Uint8Array(0x20000);
+  const versions = [-1, -1];
+  const upload = (bank: number) => {
+    const [lo, hi] = chip.tileUploadRows(bank, versions[bank]);
+    const start = (bank * 256 + lo) * 256,
+      end = (bank * 256 + hi) * 256;
+    texture.set(chip.tiles.subarray(start, end), start);
+    versions[bank] = bank ? chip.bankVersion : chip.tilesVersion;
+    return hi - lo;
+  };
+  chip.experimental = true;
+  capture();
+  assert.equal(upload(0), 256);
+  assert.equal(upload(1), 256);
+  assert.deepEqual(texture, chip.tiles);
+  vdp.vram[17 * 256 + 4] = 11;
+  map.mapTiles[3 * 256 + 7] = 123;
+  capture();
+  vdp.vram[32 * 256 + 8] = 12;
+  map.mapTiles[4 * 256 + 99] = 234;
+  capture();
+  assert.equal(upload(0), 16);
+  assert.equal(upload(1), 2);
+  assert.deepEqual(texture, chip.tiles);
+  vdp.vram[20 * 256 + 4] = 13;
+  capture();
+  assert.equal(upload(0), 1);
+  assert.equal(upload(1), 0);
+  assert.deepEqual(texture, chip.tiles);
+  chip.experimental = false;
+  vdp.vram[33 * 256 + 8] = 14;
+  capture();
+  chip.experimental = true;
+  assert.equal(upload(0), 256);
+  assert.deepEqual(texture, chip.tiles);
+});

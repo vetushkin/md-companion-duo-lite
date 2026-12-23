@@ -13,7 +13,14 @@ import { field, mapEntry, wideView } from "../wideview.ts";
 
 function picture(m: Genesis, file: string): void {
   const r = m.renderer!;
-  writeFileSync(file, encodePng({ width: r.outWidth, height: r.outHeight, rgba: new Uint8Array(r.pixels.buffer.slice(0)) }));
+  writeFileSync(
+    file,
+    encodePng({
+      width: r.outWidth,
+      height: r.outHeight,
+      rgba: new Uint8Array(r.pixels.buffer, r.pixels.byteOffset, r.pixels.byteLength).slice(),
+    }),
+  );
 }
 
 /** Checks the live renderer from a state reached by the opening walkthrough and controller input.

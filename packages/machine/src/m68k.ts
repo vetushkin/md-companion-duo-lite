@@ -102,6 +102,11 @@ export class M68k {
   midInstruction = false;
   /** False reproduces the Genesis, where TAS on memory does not write its result back. */
   tasWriteback = true;
+  /** Experimental specialized dispatch for frequently executed polling instructions.
+   * Every opcode, operand and branch still passes through the original Bus and
+   * instruction boundary; this is not a cache of mutable ROM or RAM contents.
+   * Not serialized: either path restores the same CPU state. */
+  fastDecode = false;
   /** Called when an interrupt is accepted, before its handler starts. */
   onIrqAck: ((level: number) => void) | null = null;
   onReset: (() => void) | null = null;
@@ -292,6 +297,18 @@ export class M68k {
   private execute(op: number): void {
     switch (op >> 12) {
       case 0x0:
+        // CMPI.W #imm,(abs). Retain extension-fetch ordering and fault timing.
+        if (this.fastDecode && (op === 0x0c78 || op === 0x0c79)) {
+          const imm = this.fetch16();
+          const a = op & 1 ? this.fetch32() | 0 : sext16(this.fetch16());
+          this.eaA = a;
+          const dst = this.rd16(a);
+          this.cycles += op & 1 ? 12 : 8;
+          const res = this.subOp(imm, dst, 0, 2);
+          this.z = res === 0 ? 1 : 0;
+          this.cycles += 8;
+          break;
+        }
         this.group0(op);
         break;
       case 0x1:
@@ -304,12 +321,49 @@ export class M68k {
         this.move(op, 2);
         break;
       case 0x4:
+        // TST.B/W (abs). Polling RAM / I/O at these forms accounts for a large
+        // fraction of executed instructions in several Mega Drive titles.
+        if (this.fastDecode && (op & 0xffbe) === 0x4a38) {
+          const a = op & 1 ? this.fetch32() | 0 : sext16(this.fetch16());
+          this.eaA = a;
+          const word = (op & 0x40) !== 0;
+          const value = word ? this.rd16(a) : this.rd8(a);
+          this.cycles += op & 1 ? 12 : 8;
+          this.n = value & (word ? 0x8000 : 0x80) ? 1 : 0;
+          this.z = value === 0 ? 1 : 0;
+          this.v = this.c = 0;
+          this.cycles += 4;
+          break;
+        }
         this.group4(op);
         break;
       case 0x5:
+        // DBF Dn,disp: the false condition guarantees the decrement. This
+        // form drives common busy / copy loops and still reads its displacement.
+        if (this.fastDecode && (op & 0xfff8) === 0x51c8) {
+          const base = this.pc;
+          const disp = sext16(this.fetch16());
+          const reg = op & 7;
+          const count = (this.r[reg] - 1) & 0xffff;
+          this.setD(reg, 2, count);
+          if (count !== 0xffff) {
+            this.jumpTo((base + disp) | 0);
+            this.cycles += 10;
+          } else this.cycles += 14;
+          break;
+        }
         this.group5(op);
         break;
       case 0x6:
+        // Common short BNE/BEQ feedback branches. Long displacements, all
+        // other conditions, and extension-word reads remain in group6.
+        if (this.fastDecode && (op & 0xfe00) === 0x6600 && (op & 0xff) !== 0) {
+          if ((this.z !== 0) === ((op & 0x100) !== 0)) {
+            this.jumpTo((this.pc + sext8(op & 0xff)) | 0);
+            this.cycles += 10;
+          } else this.cycles += 8;
+          break;
+        }
         this.group6(op);
         break;
       case 0x7:

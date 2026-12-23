@@ -5,6 +5,8 @@
 // Mask of Destiny, HardWareMan, Eke, TmEE and others in SpritesMind's forum (gendev.spritesmind.net).
 // "No public source" below marks what these leave open, and says what this file does.
 
+import { newRaster } from "./raster.ts";
+
 export const MCLK_PER_LINE = 3420;
 export const LINES_PER_FRAME = 262;
 export const PAL_LINES_PER_FRAME = 313;
@@ -101,10 +103,11 @@ export interface VdpState {
 
 export class Vdp {
   readonly reg = new Uint8Array(32);
-  readonly vram = new Uint8Array(0x10000);
+  readonly raster = newRaster();
+  readonly vram = this.raster?.vram ?? new Uint8Array(0x10000);
   readonly cram = new Uint16Array(64);
-  readonly vsram = new Uint16Array(64);
-  readonly sat = new Uint8Array(1024);
+  readonly vsram = this.raster?.vsram ?? new Uint16Array(64);
+  readonly sat = this.raster?.sat ?? new Uint8Array(1024);
 
   status: number;
   line = ACTIVE_LINES;
@@ -150,7 +153,7 @@ export class Vdp {
   private internalDmaIsCopy = false;
 
   // 512-pixel persistent sprite line buffer for Phase 3/4 collision detection
-  private readonly spriteLine = new Uint8Array(512);
+  private readonly spriteLine = this.raster?.collision ?? new Uint8Array(512);
   private prevLineLastXNonZero = false;
 
   constructor(host: VdpHost, pal = false) {
@@ -921,6 +924,13 @@ export class Vdp {
     const maxPerLine = h40 ? 20 : 16;
     const maxPixels = width; // 320 (40 tiles) in H40, 256 (32 tiles) in H32
     const table = h40 ? (this.reg[5] & 0x7e) << 9 : (this.reg[5] & 0x7f) << 9;
+    const r = this.raster;
+    if (r?.enabled && r.spritesEnabled) {
+      const flags = r.wasm.scan_sprite_flags(y, Number(h40), table, Number(this.prevLineLastXNonZero));
+      this.status |= flags & (STAT_SOVR | STAT_SCOL);
+      this.prevLineLastXNonZero = (flags & 1) !== 0;
+      return;
+    }
     const sat = this.sat;
     const vram = this.vram;
     const lineBuf = this.spriteLine; // left clear by the end of the last scan (or by restore)

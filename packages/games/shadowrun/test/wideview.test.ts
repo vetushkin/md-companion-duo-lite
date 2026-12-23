@@ -257,7 +257,10 @@ test("the game is not changed: work RAM is the same with the wide view on, and t
   }
   assert.deepEqual(wide.ram, plain.ram);
   assert.equal(same.renderer!.outWidth, 320);
-  assert.deepEqual(new Uint8Array(same.renderer!.pixels.buffer), new Uint8Array(plain.renderer!.pixels.buffer));
+  assert.deepEqual(
+    new Uint8Array(same.renderer!.pixels.buffer, same.renderer!.pixels.byteOffset, same.renderer!.pixels.byteLength),
+    new Uint8Array(plain.renderer!.pixels.buffer, plain.renderer!.pixels.byteOffset, plain.renderer!.pixels.byteLength),
+  );
   // The middle of the bigger picture is the console's, less the panel's 48 columns (moved to the right edge).
   const w = wideRenderer(wide)!;
   const p = wideRenderer(plain)!;

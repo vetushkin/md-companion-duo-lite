@@ -76,7 +76,7 @@ if (import.meta.main) {
   const look = () => {
     const r = fw.machine.renderer!;
     const [x0, y0, w, h] = [50, 152, 220, 18];
-    const px = new Uint8Array(r.pixels.buffer);
+    const px = new Uint8Array(r.pixels.buffer, r.pixels.byteOffset, r.pixels.byteLength);
     const crop = new Uint8Array(w * h * 4);
     for (let y = 0; y < h; y++) crop.set(px.subarray(((y0 + y) * r.outWidth + x0) * 4, ((y0 + y) * r.outWidth + x0 + w) * 4), y * w * 4);
     writeFileSync(join(out, `ride_${++ride}.png`), encodePng({ width: w, height: h, rgba: crop }));

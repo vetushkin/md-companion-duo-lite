@@ -7,7 +7,7 @@ import java.net.URISyntaxException;
 final class AssetPolicy {
     private static final String HOST = "appassets.androidplatform.net";
     static final String ORIGIN = "https://" + HOST;
-    static final String CSP = "default-src 'self'; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
+    static final String CSP = "default-src 'self'; script-src 'self' blob: 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
         + "img-src 'self' blob: data:; connect-src 'self' blob:; worker-src 'self' blob:; "
         + "media-src 'self' blob:; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; "
         + "base-uri 'none'; form-action 'none'";

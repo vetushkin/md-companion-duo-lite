@@ -209,7 +209,14 @@ for (const step of steps) {
     const file = resolve(ROOT, `local/shots/play_${rest[0]}.png`);
     mkdirSync(dirname(file), { recursive: true });
     const r = machine.renderer!;
-    writeFileSync(file, encodePng({ width: r.outWidth, height: r.outHeight, rgba: new Uint8Array(r.pixels.buffer.slice(0)) }));
+    writeFileSync(
+      file,
+      encodePng({
+        width: r.outWidth,
+        height: r.outHeight,
+        rgba: new Uint8Array(r.pixels.buffer, r.pixels.byteOffset, r.pixels.byteLength).slice(),
+      }),
+    );
   } else if (head === "info") {
     console.log(`${String(now()).padStart(6)}  ${stateLine(machine)}`);
   } else if (head === "watch") {

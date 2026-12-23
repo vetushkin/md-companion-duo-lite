@@ -177,6 +177,15 @@ export function menuActions(parts: ActionParts) {
       );
     } else if (key === "markbutton") {
       syncMarkButton();
+    } else if (key === "compiledRaster") {
+      if (state.machine?.vdp.raster) state.machine.vdp.raster.enabled = value === "on";
+      log(`compiled raster: ${value}`);
+    } else if (key === "expRaster") {
+      state.machine?.renderer?.experimentalRaster(value === "on");
+    } else if (key === "expCpu") {
+      if (state.machine) state.machine.cpu.fastDecode = value === "on";
+    } else if (key === "expGpu") {
+      // Read at the next frame boundary.
     } else if (key === "gpu") {
       report.set("Map drawn by the graphics chip", chipLine());
       log(`map on the graphics chip: ${chipLine()}`);

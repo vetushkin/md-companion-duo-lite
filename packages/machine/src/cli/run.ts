@@ -120,7 +120,11 @@ for (let f = 0; f < frames; f++) {
   }
   ran++;
   if (shotFrames.has(f) && machine.renderer) {
-    const rgba = new Uint8Array(machine.renderer.pixels.buffer.slice(0));
+    const rgba = new Uint8Array(
+      machine.renderer.pixels.buffer,
+      machine.renderer.pixels.byteOffset,
+      machine.renderer.pixels.byteLength,
+    ).slice();
     const file = resolve(ROOT, `local/shots/${shotName}_${f}.png`);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, encodePng({ width: machine.renderer.outWidth, height: machine.renderer.outHeight, rgba }));

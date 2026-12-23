@@ -137,9 +137,11 @@ export interface SoundState {
   dmaWait?: boolean;
 }
 
+import type { Raster } from "./raster.ts";
+
 export class SoundBoard implements Z80Bus {
   readonly z80: Z80;
-  readonly ym = new Ym2612();
+  readonly ym: Ym2612;
   readonly psg = new Psg();
   readonly sampleRate: number;
   readonly stats: SoundStats = {
@@ -226,7 +228,8 @@ export class SoundBoard implements Z80Bus {
    * `zram` is the Z80's 8 KB of RAM (shared with the machine, which lets the 68000 write it);
    * `rom` is the cartridge, for the bank window. `startMclk` is the machine's clock now.
    */
-  constructor(zram: Uint8Array, rom: Uint8Array, options: SoundOptions = {}, startMclk = 0) {
+  constructor(zram: Uint8Array, rom: Uint8Array, options: SoundOptions = {}, startMclk = 0, raster: Raster | null = null) {
+    this.ym = new Ym2612(raster);
     this.zram = zram;
     this.rom = rom;
     this.romMask = (rom.length & (rom.length - 1)) === 0 ? rom.length - 1 : -1;

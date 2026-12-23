@@ -249,7 +249,7 @@ export class Genesis implements Bus, VdpHost {
     this.io = new IoChip(version, pads);
     const soundOptions = options.sound === true ? {} : options.sound;
     this.sound = soundOptions
-      ? new SoundBoard(this.zram, rom, pal ? { ...soundOptions, masterClock: PAL_MASTER_CLOCK } : soundOptions)
+      ? new SoundBoard(this.zram, rom, pal ? { ...soundOptions, masterClock: PAL_MASTER_CLOCK } : soundOptions, 0, this.vdp.raster)
       : null;
     if (this.sound) {
       // The sound board asks, at each use of the 68000's bus by the Z80, whether the video chip
@@ -477,6 +477,10 @@ export class Genesis implements Bus, VdpHost {
 
   private runTo(mclk: number, onStep?: (cpu: M68k) => void): void {
     const cpu = this.cpu;
+    if (cpu.fastDecode && !onStep && this.cpuSpeed === 1) {
+      this.runToDecoded(mclk);
+      return;
+    }
     while (this.clock() < mclk && !cpu.halted) {
       if (cpu.stopped && cpu.irqLevel <= cpu.imask) {
         cpu.cycles = Math.ceil((mclk - this.clockAdjust) / MCLK_PER_CPU_CYCLE);
@@ -500,6 +504,43 @@ export class Genesis implements Bus, VdpHost {
       // The refresh stall over the instruction's time (timing.ts §4). A VDP port write takes none.
       // The whole instruction counts as bus time or none, internal cycles included: a choice, with no public source either way.
       if (this.refresh) cpu.cycles += refreshStall(from, this.clock(), !this.vdpWritten) / MCLK_PER_CPU_CYCLE;
+    }
+  }
+
+  /** Optimized normal-speed dispatch. No instructions are batched across timings:
+   * refresh, IRQ, bus waits and execution hooks remain at their usual boundaries.
+   * Tracing and CPU-overclock settings always use the general path. */
+  private runToDecoded(mclk: number): void {
+    const cpu = this.cpu;
+    for (;;) {
+      let from = cpu.cycles * MCLK_PER_CPU_CYCLE + this.clockAdjust;
+      if (!(from < mclk) || cpu.halted) return;
+      if (cpu.stopped && cpu.irqLevel <= cpu.imask) {
+        cpu.cycles = Math.ceil((mclk - this.clockAdjust) / MCLK_PER_CPU_CYCLE);
+        return;
+      }
+      if (cpu.irqLevel > cpu.imask && !cpu.irqInhibit) {
+        cpu.checkInterrupt();
+        from = cpu.cycles * MCLK_PER_CPU_CYCLE + this.clockAdjust;
+      }
+      if (cpu.stopped) continue;
+      this.busNow = from - this.frameStartMclk;
+      if (this.execFlags !== null) {
+        const at = cpu.pc >>> 1;
+        if (at < this.execFlags.length && this.execFlags[at] !== 0) {
+          const hook = this.execHooks.get(cpu.pc);
+          if (hook) {
+            hook(this);
+            from = cpu.cycles * MCLK_PER_CPU_CYCLE + this.clockAdjust;
+          }
+        }
+      }
+      this.vdpWritten = false;
+      cpu.step();
+      if (this.refresh) {
+        const to = cpu.cycles * MCLK_PER_CPU_CYCLE + this.clockAdjust;
+        cpu.cycles += refreshStall(from, to, !this.vdpWritten) / MCLK_PER_CPU_CYCLE;
+      }
     }
   }
 
